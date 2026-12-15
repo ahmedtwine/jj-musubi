@@ -34,7 +34,7 @@ use crate::repo::Located;
 use crate::snapshot::Outcome;
 use crate::snapshot::ScanKind;
 
-const EDIT_DELAY: Duration = Duration::from_secs(5);
+const EDIT_DELAY: Duration = Duration::from_millis(500);
 const SCAN_INTERVAL: Duration = Duration::from_secs(3 * 60);
 
 pub(super) async fn serve(key: &str, status: &SharedStatus) {

@@ -945,7 +945,7 @@ fn plist(
 		<false/>
 	</dict>
 {session}	<key>ProcessType</key>
-	<string>Background</string>
+	<string>Interactive</string>
 	<key>StandardOutPath</key>
 	{log}
 	<key>StandardErrorPath</key>

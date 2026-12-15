@@ -68,7 +68,7 @@ Use `--workspace` to set it for one workspace or `--user` for all joined repos o
 The daemon picks up config changes on its next periodic workspace scan. If you just replaced
 the `musubi` executable, run `musubi daemon restart` to use the updated daemon.
 
-The daemon checks for changes about five seconds after a filesystem notification. If jj has
+The daemon checks for changes about half a second after a filesystem notification. If jj has
 `fsmonitor.backend = "watchman"` set, those checks use Watchman to find changed files. It also
 scans the whole working copy every few minutes to catch missed notifications and changes to
 global ignore rules. It records an operation only when the working-copy tree changes, and can
