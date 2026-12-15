@@ -69,6 +69,10 @@ impl NodeDriver {
 
     /// The settings this handle opened its repository with, so a long-running caller can
     /// reopen it when the configuration changes, including its signer and Git executable.
+    pub fn realized(&self) -> usize {
+        self.tally.realized
+    }
+
     pub fn settings(&self) -> &jj_lib::settings::UserSettings {
         self.adapter.repo().loader().settings()
     }

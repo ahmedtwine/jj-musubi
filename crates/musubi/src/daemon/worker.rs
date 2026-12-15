@@ -829,6 +829,15 @@ impl<'a> Session<'a> {
         };
         tracing::debug!("sync took {:?}", started.elapsed());
         let synced = known(&self.driver);
+        if result.is_ok()
+            && self.driver.realized() > 0
+            && let Ok(workspace) = self.driver.settings().get_string("musubi.follow")
+        {
+            let root = self.located.workspace_root.clone();
+            tokio::task::spawn_blocking(move || follow(&root, &workspace))
+                .await
+                .ok();
+        }
         // Why the hub is out of reach, if the connector knows, says more than a timeout.
         let result = match result {
             Ok(synced) => Ok(synced),
@@ -1132,5 +1141,27 @@ mod tests {
         let stuck = |_: &str| -> anyhow::Result<()> { anyhow::bail!("stuck") };
         assert_eq!(first.stop("asked", stuck).await, Err("stuck".to_owned()));
         assert!(first.may_apply().is_ok());
+    }
+}
+
+fn follow(root: &Path, workspace: &str) {
+    let mut jj = std::process::Command::new("jj");
+    musubi_jj::git_command::without_repository_env(&mut jj);
+    match jj
+        .args([
+            "--color=never",
+            "--config=snapshot.auto-update-stale=true",
+            "edit",
+            &format!("{workspace}@"),
+        ])
+        .current_dir(root)
+        .output()
+    {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => tracing::warn!(
+            "following {workspace}@: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(err) => tracing::warn!("running jj to follow {workspace}@: {err}"),
     }
 }
