@@ -74,16 +74,19 @@ scans the whole working copy every few minutes to catch missed notifications and
 global ignore rules. It records an operation only when the working-copy tree changes, and can
 record edits while the hub is offline and send them when it reconnects.
 
-Background snapshots read checked-out files and leave them in place. They wait if the workspace
-is [stale](#when-another-machine-rewrites-your-working-copy), Git `HEAD` has moved, or a Git
-operation is in progress. jj's ignore rules and jj-musubi's
-[snapshot limits](snapshots.md) still apply. Keep secrets and scratch files ignored or outside
-the repo before enabling this setting.
+Background snapshots read checked-out files and leave them in place. They wait while a Git
+operation is in progress, or while the workspace is
+[stale](#when-another-machine-rewrites-your-working-copy) without
+`snapshot.auto-update-stale = true`. The daemon runs `jj util snapshot` in the workspace and
+continues when Git `HEAD` moves, when the workspace is stale with
+`snapshot.auto-update-stale = true`, or when jj has several operations at its head. The daemon
+watches `.git/logs/HEAD`, so it sees a move of `HEAD` in about half a second. jj's ignore rules
+and jj-musubi's [snapshot limits](snapshots.md) still apply. Keep secrets and scratch files
+ignored or outside the repo before enabling this setting.
 
-If edits aren't being recorded, check `musubi status` for a workspace warning. If Git moved
-`HEAD`, run `jj status` in that workspace after your Git operation finishes so jj can import
-the change. If jj has no location recorded for a workspace, run `jj status` in that workspace
-to record its edits explicitly.
+If edits aren't being recorded, check `musubi status` for a workspace warning. If jj has no
+location recorded for a workspace, run `jj status` in that workspace to record its edits
+explicitly.
 
 Musubi skips workspaces with jj's Watchman snapshot trigger enabled. To use musubi's background
 snapshots there, set `fsmonitor.watchman.register-snapshot-trigger` to `false` at the same scope

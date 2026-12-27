@@ -345,7 +345,8 @@ fn useful(root: &Path, event: &notify::Event) -> bool {
         && (event.paths.is_empty()
             || event.paths.iter().any(|path| {
                 path.strip_prefix(root).is_ok_and(|relative| {
-                    !relative.iter().any(|name| name == ".jj" || name == ".git")
+                    relative == Path::new(".git/logs/HEAD")
+                        || !relative.iter().any(|name| name == ".jj" || name == ".git")
                 })
             }))
 }
@@ -630,7 +631,7 @@ fn scan(
     if !auto_snapshot(&settings).context("can't read the automatic snapshot setting")? {
         return Ok(None);
     }
-    Ok(Some(crate::snapshot::snapshot(
+    Ok(Some(crate::snapshot::capture(
         &copy.repo_path,
         root,
         name,

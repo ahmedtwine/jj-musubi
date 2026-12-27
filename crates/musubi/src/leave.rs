@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::Path;
-use std::process::Command as Process;
 use std::time::Duration;
 
 use anyhow::Context as _;
@@ -100,7 +99,7 @@ pub fn leave(ui: &Ui, start: &Path, socket: &Socket, force: bool) -> anyhow::Res
     // So that the daemon doesn't sync it meanwhile.
     let served = stop_serving(&entry.key, socket)?;
     let name = hive.display_name();
-    let told = match slashed.map(|()| snapshot(&located)) {
+    let told = match slashed.map(|()| crate::snapshot::snapshot_with_jj(&located.workspace_root)) {
         Err(err) => Err((
             format!("tell hive {name} that this repository leaves"),
             "`musubi leave --force` leaves without telling the hive",
@@ -215,24 +214,6 @@ fn left(ui: &Ui, name: &str) -> anyhow::Result<()> {
     write!(out, "This repository has left hive ")?;
     write!(out.labeled("hive"), "{name}")?;
     writeln!(out, ".")?;
-    Ok(())
-}
-
-/// Records what changed in the working copy, as any `jj` command would first, so that it
-/// leaves with the rest of this copy's work.
-fn snapshot(located: &Located) -> anyhow::Result<()> {
-    let mut jj = Process::new("jj");
-    musubi_jj::git_command::without_repository_env(&mut jj);
-    let output = jj
-        .args(["util", "snapshot"])
-        .current_dir(&located.workspace_root)
-        .output()
-        .context("running `jj util snapshot`")?;
-    anyhow::ensure!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
     Ok(())
 }
 

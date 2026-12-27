@@ -602,6 +602,7 @@ struct Session<'a> {
     /// that worked.
     woke_early: bool,
     retry: bool,
+    is_behind: bool,
     backoff: Backoff,
     poll: tokio::time::Interval,
     /// Where jj records the copy's path, which it rewrites when it finds the copy moved. A
@@ -666,6 +667,7 @@ impl<'a> Session<'a> {
             unreachable: None,
             woke_early: false,
             retry: false,
+            is_behind: false,
             backoff: Backoff::new(Duration::from_millis(500), MAX_BACKOFF),
             poll,
             moves,
@@ -830,13 +832,13 @@ impl<'a> Session<'a> {
         tracing::debug!("sync took {:?}", started.elapsed());
         let synced = known(&self.driver);
         if result.is_ok()
-            && self.driver.realized() > 0
+            && (self.is_behind || self.driver.realized() > 0)
             && let Ok(workspace) = self.driver.settings().get_string("musubi.follow")
         {
             let root = self.located.workspace_root.clone();
-            tokio::task::spawn_blocking(move || follow(&root, &workspace))
+            self.is_behind = !tokio::task::spawn_blocking(move || follow(&root, &workspace))
                 .await
-                .ok();
+                .unwrap_or(false);
         }
         // Why the hub is out of reach, if the connector knows, says more than a timeout.
         let result = match result {
@@ -1081,6 +1083,29 @@ fn report(
     });
 }
 
+fn follow(root: &Path, workspace: &str) -> bool {
+    let mut jj = std::process::Command::new("jj");
+    musubi_jj::git_command::without_repository_env(&mut jj);
+    match jj
+        .args([
+            "--color=never",
+            "--config=snapshot.auto-update-stale=true",
+            "edit",
+            &format!("{workspace}@"),
+        ])
+        .current_dir(root)
+        .output()
+    {
+        Ok(output) if output.status.success() => return true,
+        Ok(output) => tracing::warn!(
+            "following {workspace}@: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(err) => tracing::warn!("running jj to follow {workspace}@: {err}"),
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1141,27 +1166,5 @@ mod tests {
         let stuck = |_: &str| -> anyhow::Result<()> { anyhow::bail!("stuck") };
         assert_eq!(first.stop("asked", stuck).await, Err("stuck".to_owned()));
         assert!(first.may_apply().is_ok());
-    }
-}
-
-fn follow(root: &Path, workspace: &str) {
-    let mut jj = std::process::Command::new("jj");
-    musubi_jj::git_command::without_repository_env(&mut jj);
-    match jj
-        .args([
-            "--color=never",
-            "--config=snapshot.auto-update-stale=true",
-            "edit",
-            &format!("{workspace}@"),
-        ])
-        .current_dir(root)
-        .output()
-    {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => tracing::warn!(
-            "following {workspace}@: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-        Err(err) => tracing::warn!("running jj to follow {workspace}@: {err}"),
     }
 }

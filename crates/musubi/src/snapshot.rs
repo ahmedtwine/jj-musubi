@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,6 +42,10 @@ use pollster::FutureExt as _;
 
 const WATCHMAN_WAIT: Duration = Duration::from_secs(15);
 
+const DIVERGED: &str = "repository has multiple operations at its head";
+const HEAD_CHANGED: &str = "Git HEAD changed";
+const STALE: &str = "working copy is stale";
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Outcome {
     Changed,
@@ -52,6 +57,41 @@ pub(crate) enum Outcome {
 pub(crate) enum ScanKind {
     Incremental,
     Full,
+}
+
+pub(crate) fn capture(
+    repo_path: &Path,
+    workspace_root: &Path,
+    workspace_name: &WorkspaceName,
+    settings: &UserSettings,
+    kind: ScanKind,
+) -> anyhow::Result<Outcome> {
+    let take = || snapshot(repo_path, workspace_root, workspace_name, settings, kind);
+    let outcome = take()?;
+    if !matches!(outcome, Outcome::Deferred(DIVERGED | HEAD_CHANGED | STALE)) {
+        return Ok(outcome);
+    }
+    if let Err(err) = snapshot_with_jj(workspace_root) {
+        tracing::warn!(workspace = %workspace_name.as_str(), "{err:#}");
+        return Ok(outcome);
+    }
+    take()
+}
+
+pub(crate) fn snapshot_with_jj(workspace_root: &Path) -> anyhow::Result<()> {
+    let mut jj = Command::new("jj");
+    musubi_jj::git_command::without_repository_env(&mut jj);
+    let output = jj
+        .args(["util", "snapshot"])
+        .current_dir(workspace_root)
+        .output()
+        .context("running `jj util snapshot`")?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 /// Opens and scans one registered working copy. Run this on a blocking worker.
@@ -190,9 +230,7 @@ async fn snapshot_async(
     let op_heads = loader.op_heads_store();
     let heads = op_heads.get_op_heads().await?;
     let [head] = heads.as_slice() else {
-        return Ok(Outcome::Deferred(
-            "repository has multiple operations at its head",
-        ));
+        return Ok(Outcome::Deferred(DIVERGED));
     };
     // Loading at head can merge divergent operations. Limit this command to a snapshot
     // based on a current working copy.
@@ -205,7 +243,7 @@ async fn snapshot_async(
     if WorkingCopyFreshness::check_stale(working_copy.locked_wc(), &commit, &repo).await?
         != WorkingCopyFreshness::Fresh
     {
-        return Ok(Outcome::Deferred("working copy is stale"));
+        return Ok(Outcome::Deferred(STALE));
     }
     let prior_git_head = repo.view().git_head(workspace_name);
     let git_safe = || {
@@ -329,7 +367,7 @@ fn git_deferred(
         .head()?
         .try_into_peeled_id()?
         .map(|id| CommitId::from_bytes(id.as_bytes()));
-    Ok((recorded.as_resolved() != Some(&head)).then_some("Git HEAD changed"))
+    Ok((recorded.as_resolved() != Some(&head)).then_some(HEAD_CHANGED))
 }
 
 /// The base ignore files jj applies before reading the working copy's own .gitignore files.
@@ -448,10 +486,66 @@ mod tests {
 
         // Git now puts another commit on disk, without jj having imported the move.
         repo.git(&["checkout", "--detach", original.trim()]);
-        assert_eq!(scan(), Outcome::Deferred("Git HEAD changed"));
+        assert_eq!(scan(), Outcome::Deferred(HEAD_CHANGED));
         assert_eq!(op(), captured);
         assert_eq!(fs::read_to_string(dir.join("file")).unwrap(), "original\n");
         assert_eq!(fs::read_to_string(dir.join("agent")).unwrap(), "saved\n");
+    }
+
+    #[test]
+    fn captures_edits_after_git_moves_head() {
+        let env = TestEnv::new();
+        let repo = env.init_repo("laptop");
+        let settings = snapshot_settings(&repo);
+        let capture = || {
+            capture(
+                &repo.repo_path(),
+                repo.path(),
+                WorkspaceName::new(repo.machine()),
+                &settings,
+                ScanKind::Incremental,
+            )
+            .unwrap()
+        };
+        let recorded = |revision: &str, file: &str| {
+            repo.jj(&[
+                "--ignore-working-copy",
+                "file",
+                "show",
+                "-r",
+                revision,
+                file,
+            ])
+        };
+        repo.write_file("file", "original\n");
+        repo.jj(&["commit", "-m", "add file"]);
+        repo.jj(&["bookmark", "create", "-r", "@-", "topic"]);
+        repo.git(&["symbolic-ref", "HEAD", "refs/heads/topic"]);
+
+        repo.write_file("file", "committed\n");
+        repo.git(&["add", "file"]);
+        repo.git(&[
+            "-c",
+            "user.name=a",
+            "-c",
+            "user.email=a@b.c",
+            "commit",
+            "-m",
+            "by hand",
+        ]);
+        repo.write_file("file", "edited\n");
+        assert_eq!(capture(), Outcome::Unchanged);
+        assert_eq!(recorded("topic", "file"), "committed\n");
+        assert_eq!(recorded("@-", "file"), "committed\n");
+        assert_eq!(recorded("@", "file"), "edited\n");
+        assert_eq!(
+            repo.git(&["symbolic-ref", "--short", "HEAD"]).trim(),
+            "topic"
+        );
+
+        repo.write_file("file", "edited again\n");
+        assert_eq!(capture(), Outcome::Changed);
+        assert_eq!(recorded("@", "file"), "edited again\n");
     }
 
     #[test]
